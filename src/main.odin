@@ -3,6 +3,7 @@ package main
 import "base:runtime"
 import sdl_shadercross "bindings:sdl_shadercross"
 import "core:fmt"
+import "core:math/linalg"
 import "core:log"
 import "core:os"
 import os2 "core:os/os2"
@@ -167,6 +168,10 @@ reload_pipeline_if_needed :: proc(game_state: ^GameState) {
 	log.info("Shader reloading done!")
 }
 
+UBO :: struct {
+    mvp: matrix[4,4]f32
+}
+    
 main :: proc() {
 	game_state := GameState {
 		src_path = #directory,
@@ -212,14 +217,13 @@ main :: proc() {
 	assert(game_state.window != nil)
 
     when ODIN_OS == .Windows {
-	    game_state.gpu = sdl.CreateGPUDevice({.DXIL}, true, nil);
+	    game_state.gpu = sdl.CreateGPUDevice({.DXIL}, true, nil)
     } else when ODIN_OS == .Darwin {
-	    game_state.gpu = sdl.CreateGPUDevice({.MSL}, true, nil);
+	    game_state.gpu = sdl.CreateGPUDevice({.MSL}, true, nil)
     }
 	assert(game_state.gpu != nil)
 
-	ok = sdl.ClaimWindowForGPUDevice(game_state.gpu, game_state.window);
-	assert(ok)
+	ok = sdl.ClaimWindowForGPUDevice(game_state.gpu, game_state.window); assert(ok)
 
 	game_state.shaders = Shaders {
 		last_write_time          = 0,
@@ -230,7 +234,21 @@ main :: proc() {
     // TODO: add exit on failure to compile
 	init_shaders(&game_state)
 
+    win_size: [2]i32
+    ok = sdl.GetWindowSize(game_state.window, &win_size.x, &win_size.y); assert(ok) 
+    aspect := f32(win_size.x) / f32(win_size.y)
+    log.debugf("aspect: %f", aspect)
+
+    proj_mat := linalg.matrix4_perspective_f32(linalg.to_radians(f32(70)), aspect, 0.0001, 1000)
+    ROTATION_SPEED := linalg.to_radians(f32(90))  // 90 degrees/sec
+    rotation : f32 = 0
+    prev_tick := sdl.GetTicks()
+    
 	main_loop: for {
+        cur_tick := sdl.GetTicks()
+        dt := f32((cur_tick - prev_tick)) / f32(1000)   // % of a second
+        prev_tick = cur_tick
+
 		// process events
 		ev: sdl.Event
 		for sdl.PollEvent(&ev) {
@@ -239,6 +257,7 @@ main :: proc() {
 				break main_loop
 			    case .KEY_DOWN:
 				if ev.key.scancode == .ESCAPE do break main_loop
+				if ev.key.scancode == .Q do break main_loop
 			}
 		}
 
@@ -255,15 +274,15 @@ main :: proc() {
 
 		// acquire swapchain texture
 		swapchain_tex: ^sdl.GPUTexture
-		ok := sdl.WaitAndAcquireGPUSwapchainTexture(
-			cmd_buf,
-			game_state.window,
-			    &swapchain_tex,
-			nil,
-			nil,
-		);
+		ok := sdl.WaitAndAcquireGPUSwapchainTexture(cmd_buf, game_state.window, &swapchain_tex, nil, nil);
 		assert(ok)
 
+        rotation += ROTATION_SPEED * dt
+        model_mat := linalg.matrix4_translate_f32({0, 0, -2}) *  linalg.matrix4_rotate_f32(rotation, {0, 1, 0})
+        ubo := UBO {
+            mvp = proj_mat * model_mat
+        }
+        
 		if swapchain_tex != nil {
 			// begin render pass
 			color_target := sdl.GPUColorTargetInfo {
@@ -274,7 +293,7 @@ main :: proc() {
 			}
 			render_pass := sdl.BeginGPURenderPass(cmd_buf, &color_target, 1, nil)
 			sdl.BindGPUGraphicsPipeline(render_pass, game_state.fill_pipeline)
-            
+            sdl.PushGPUVertexUniformData(cmd_buf, 0, &ubo, size_of(ubo))
 			sdl.DrawGPUPrimitives(render_pass, 3, 1, 0, 0)
 			sdl.EndGPURenderPass(render_pass)
 		} else {

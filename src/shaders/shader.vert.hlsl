@@ -10,12 +10,12 @@ struct VSOutput {
 };
 
 //cbuffer UBO : register(b0, space1) {
-//    float4x4 proj;
+//   float4x4 proj;
 //}
 
 [[vk::binding(0, 1)]]
 cbuffer UBO {
-    float4x4 proj;
+   float4x4 mvp;
 };
 
 VSOutput main(VSInput input) {
@@ -29,6 +29,6 @@ VSOutput main(VSInput input) {
         position = float4(0.5, -0.5, 0, 1);
     }
 
-    output.position = mul(position, proj);
+    output.position = mul(mvp, position);
     return output;
 }

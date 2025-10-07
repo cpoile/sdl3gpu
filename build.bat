@@ -2,7 +2,7 @@
 setlocal enableextensions
 
 rem ===== Project location =====
-cd /d "%USERPROFILE%\git\odin\hello-sdl3" || (
+cd /d "%USERPROFILE%\git\odin\sdl3gpu" || (
   echo [ERROR] Could not cd to %USERPROFILE%\git\odin\hello-sdl3
   exit /b 1
 )
@@ -18,6 +18,7 @@ rem ===== Build =====
 c:\Users\Chris\git\odin\Odin\odin.exe build src ^
   -collection:bindings=bindings ^
   -debug ^
+  -show-timings ^
   -out:build\prog.exe
 if errorlevel 1 exit /b %errorlevel%
 
