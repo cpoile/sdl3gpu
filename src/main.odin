@@ -1,9 +1,11 @@
 package main
 
 import "base:runtime"
+import "base:builtin"
 import sdl_shadercross "bindings:sdl_shadercross"
 import "core:fmt"
 import "core:math/linalg"
+import "core:mem"
 import "core:log"
 import "core:os"
 import os2 "core:os/os2"
@@ -28,7 +30,20 @@ Shaders :: struct {
 	frames_since_last_reload: i8,
 }
 
-init_shaders :: proc(game_state: ^GameState) {
+UBO :: struct {
+    mvp: matrix[4,4]f32
+}
+    
+Vec3 :: [3]f32
+Vec4 :: [4]f32
+
+Vertex_Data :: struct {
+    pos:   Vec3,
+    color: Vec4,
+}
+
+
+load_shaders_and_pipeline :: proc(game_state: ^GameState) {
 	tmp_vert_shader: ^sdl.GPUShader
 	tmp_frag_shader: ^sdl.GPUShader
 
@@ -52,13 +67,43 @@ init_shaders :: proc(game_state: ^GameState) {
 		panic("release shader loading not implemented yet")
 	}
 
+    // describe vertex attributes and vertex buffers in the pipeline
+
+    // Done in render pass:
+    // create vertex data
+    // create vertex buffer
+    // upload vertex data to the vertex buffer
+    // bind vertex buffer to the render pass
+
+    vertex_attrs := []sdl.GPUVertexAttribute{
+        {
+            location = 0,
+            format = .FLOAT3,
+            offset = u32(offset_of(Vertex_Data, pos)),
+        },
+        {
+            location = 1,
+            format = .FLOAT4,
+            offset = u32(offset_of(Vertex_Data, color)),
+        }
+    }
+    
 	pipeline_create_info := sdl.GPUGraphicsPipelineCreateInfo {
 		vertex_shader = tmp_vert_shader,
 		fragment_shader = tmp_frag_shader,
 		primitive_type = .TRIANGLELIST,
+        vertex_input_state = {
+            num_vertex_buffers = 1,
+            vertex_buffer_descriptions = &(sdl.GPUVertexBufferDescription{
+                slot = 0,
+                pitch = size_of(Vertex_Data),
+            }),
+            num_vertex_attributes = u32(len(vertex_attrs)),
+            vertex_attributes = raw_data(vertex_attrs),
+        },
 		target_info = {
 			num_color_targets = 1,
-			color_target_descriptions = &sdl.GPUColorTargetDescription {
+			color_target_descriptions = &sdl.GPUColorTargetDescription{
 				format = sdl.GetGPUSwapchainTextureFormat(game_state.gpu, game_state.window),
 			},
 		},
@@ -164,16 +209,12 @@ reload_pipeline_if_needed :: proc(game_state: ^GameState) {
 	}
 
 	log.info("Shader file change detected, reloading pipeline...")
-	init_shaders(game_state)
+	load_shaders_and_pipeline(game_state)
 	log.info("Shader reloading done!")
 }
 
-UBO :: struct {
-    mvp: matrix[4,4]f32
-}
-    
 main :: proc() {
-	game_state := GameState {
+	state := GameState {
 		src_path = #directory,
 	}
 
@@ -208,37 +249,75 @@ main :: proc() {
 	ok := sdl.Init({.VIDEO});
 	assert(ok)
 
-	game_state.window = sdl.CreateWindow(
+	state.window = sdl.CreateWindow(
 		"Hello SDL3",
 		1280,
 		720,
 		{.RESIZABLE, .HIGH_PIXEL_DENSITY},
 	);
-	assert(game_state.window != nil)
+	assert(state.window != nil)
 
     when ODIN_OS == .Windows {
-	    game_state.gpu = sdl.CreateGPUDevice({.DXIL}, true, nil)
+	    state.gpu = sdl.CreateGPUDevice({.SPIRV}, true, nil)
     } else when ODIN_OS == .Darwin {
-	    game_state.gpu = sdl.CreateGPUDevice({.MSL}, true, nil)
+	    state.gpu = sdl.CreateGPUDevice({.MSL}, true, nil)
     }
-	assert(game_state.gpu != nil)
+	assert(state.gpu != nil)
 
-	ok = sdl.ClaimWindowForGPUDevice(game_state.gpu, game_state.window); assert(ok)
+	ok = sdl.ClaimWindowForGPUDevice(state.gpu, state.window); assert(ok)
 
-	game_state.shaders = Shaders {
+	state.shaders = Shaders {
 		last_write_time          = 0,
-		dir                      = filepath.join([]string{game_state.src_path, "shaders"}),
+		dir                      = filepath.join([]string{state.src_path, "shaders"}),
 		frames_since_last_reload = 0,
 	}
 
+    vertices := []Vertex_Data{
+        {pos = {-0.5, -0.5, 0}, color = {1, 0, 0, 1}},
+        {pos = {   0,    1, 0}, color = {0, 1, 0, 1}},
+        {pos = { 0.5, -0.5, 0}, color = {0, 0, 1, 1}},
+    }
+    vertices_byte_size := len(vertices) * size_of(vertices[0])
+    vertex_buf := sdl.CreateGPUBuffer(state.gpu, {
+        usage = {.VERTEX},
+        size = u32(vertices_byte_size),
+    })
+
+    // upload vertex data to vertex buffer:
+    // - create transfer buffer
+    // - map transfer buffer mem and copy from cpu
+    // - begin a copy pass
+    // - invoke upload commands
+    // - end copy pass and submit
+
+    transfer_buf := sdl.CreateGPUTransferBuffer(state.gpu, {.UPLOAD, u32(vertices_byte_size), 0})
+    transfer_mem := sdl.MapGPUTransferBuffer(state.gpu, transfer_buf, false)
+    mem.copy(transfer_mem, raw_data(vertices), vertices_byte_size)
+    sdl.UnmapGPUTransferBuffer(state.gpu, transfer_buf)
+
+    copy_cmd_buf := sdl.AcquireGPUCommandBuffer(state.gpu)
+    copy_pass := sdl.BeginGPUCopyPass(copy_cmd_buf)
+    sdl.UploadToGPUBuffer(
+        copy_pass,
+        {transfer_buf, 0},  // source
+        {vertex_buf, 0, u32(vertices_byte_size)},  // dest
+        false
+    )
+    sdl.EndGPUCopyPass(copy_pass)
+	ok = sdl.SubmitGPUCommandBuffer(copy_cmd_buf); assert(ok)
+    sdl.ReleaseGPUTransferBuffer(state.gpu, transfer_buf)
+
     // TODO: add exit on failure to compile
-	init_shaders(&game_state)
+    // NOTE: this could go above vertex buffer transfer
+	load_shaders_and_pipeline(&state)
+
 
     win_size: [2]i32
-    ok = sdl.GetWindowSize(game_state.window, &win_size.x, &win_size.y); assert(ok) 
+    ok = sdl.GetWindowSize(state.window, &win_size.x, &win_size.y); assert(ok) 
     aspect := f32(win_size.x) / f32(win_size.y)
     log.debugf("aspect: %f", aspect)
 
+    // proj_mat := linalg.matrix_ortho3d_f32(-1, 1, -1, 1, 0.0001, 1000)
     proj_mat := linalg.matrix4_perspective_f32(linalg.to_radians(f32(70)), aspect, 0.0001, 1000)
     ROTATION_SPEED := linalg.to_radians(f32(90))  // 90 degrees/sec
     rotation : f32 = 0
@@ -264,17 +343,17 @@ main :: proc() {
 		// Check if shaders have changed, if so reload them all
 		// NOTE: when we have a lot of them, improve this to only reload the ones that have changed.
 		// TODO: Do this every 30 frames or something more reasonable
-		reload_pipeline_if_needed(&game_state)
+		reload_pipeline_if_needed(&state)
 
 		// update game state
 
 		// render
 		// acquire command buffer
-		cmd_buf := sdl.AcquireGPUCommandBuffer(game_state.gpu)
+		cmd_buf := sdl.AcquireGPUCommandBuffer(state.gpu)
 
 		// acquire swapchain texture
 		swapchain_tex: ^sdl.GPUTexture
-		ok := sdl.WaitAndAcquireGPUSwapchainTexture(cmd_buf, game_state.window, &swapchain_tex, nil, nil);
+		ok := sdl.WaitAndAcquireGPUSwapchainTexture(cmd_buf, state.window, &swapchain_tex, nil, nil);
 		assert(ok)
 
         rotation += ROTATION_SPEED * dt
@@ -282,7 +361,7 @@ main :: proc() {
         ubo := UBO {
             mvp = proj_mat * model_mat
         }
-        
+
 		if swapchain_tex != nil {
 			// begin render pass
 			color_target := sdl.GPUColorTargetInfo {
@@ -292,7 +371,8 @@ main :: proc() {
 				store_op    = .STORE,
 			}
 			render_pass := sdl.BeginGPURenderPass(cmd_buf, &color_target, 1, nil)
-			sdl.BindGPUGraphicsPipeline(render_pass, game_state.fill_pipeline)
+			sdl.BindGPUGraphicsPipeline(render_pass, state.fill_pipeline)
+            sdl.BindGPUVertexBuffers(render_pass, 0, &(sdl.GPUBufferBinding{vertex_buf, 0}), 1)
             sdl.PushGPUVertexUniformData(cmd_buf, 0, &ubo, size_of(ubo))
 			sdl.DrawGPUPrimitives(render_pass, 3, 1, 0, 0)
 			sdl.EndGPURenderPass(render_pass)
@@ -300,7 +380,6 @@ main :: proc() {
 			log.info("not rendering")
 		}
 
-		ok = sdl.SubmitGPUCommandBuffer(cmd_buf);
-		assert(ok)
+		ok = sdl.SubmitGPUCommandBuffer(cmd_buf); assert(ok)
 	}
 }

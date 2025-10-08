@@ -1,34 +1,28 @@
 
+cbuffer UBO : register(b0, space1) {
+  float4x4 mvp;
+}
+
+//[[vk::binding(0, 1)]]
+//cbuffer UBO {
+//   float4x4 mvp;
+//};
+
 struct VSInput {
-    //float3 position : POSITION;
-    uint id         : SV_VertexID;
+    [[vk::location(0)]] float3 position: POSITION;
+    [[vk::location(1)]] float4 color:    COLOR0;
+    uint id: SV_VertexID;
 };
 
 struct VSOutput {
-    float4 position : SV_Position;
-    float3 color    : COLOR0;
-};
-
-//cbuffer UBO : register(b0, space1) {
-//   float4x4 proj;
-//}
-
-[[vk::binding(0, 1)]]
-cbuffer UBO {
-   float4x4 mvp;
+    float4 position: SV_Position;
+    [[vk::location(0)]] float4 color: COLOR0;
 };
 
 VSOutput main(VSInput input) {
     VSOutput output = (VSOutput)0;
-    float4 position;
-    if (input.id == 0) {
-        position = float4(-0.5, -0.5, 0, 1);
-    } else if (input.id == 1) {
-        position = float4(0, 0.5, 0, 1);
-    } else if (input.id == 2) {
-        position = float4(0.5, -0.5, 0, 1);
-    }
 
-    output.position = mul(mvp, position);
+    output.position = mul(mvp, float4(input.position, 1));
+    output.color = input.color;
     return output;
 }
